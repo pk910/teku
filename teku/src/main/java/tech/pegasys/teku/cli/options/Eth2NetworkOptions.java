@@ -81,6 +81,16 @@ public class Eth2NetworkOptions {
   private String checkpointSyncUrl;
 
   @Option(
+      names = {"--checkpoint-sync-unfinalized"},
+      paramLabel = "<BOOLEAN>",
+      description =
+          "When used with --checkpoint-sync-url, sync from the latest head state instead of "
+              + "the finalized state. Useful when finalization is broken. WARNING: This is unsafe.",
+      fallbackValue = "true",
+      arity = "0..1")
+  private boolean checkpointSyncUnfinalized = false;
+
+  @Option(
       names = {"--eth1-deposit-contract-address"},
       paramLabel = "<ADDRESS>",
       description =
@@ -477,7 +487,11 @@ public class Eth2NetworkOptions {
       builder.eth1DepositContractAddress(eth1DepositContractAddress);
     }
     if (StringUtils.isNotBlank(checkpointSyncUrl)) {
-      builder.checkpointSyncUrl(checkpointSyncUrl);
+      if (checkpointSyncUnfinalized) {
+        builder.checkpointSyncUrlUnfinalized(checkpointSyncUrl);
+      } else {
+        builder.checkpointSyncUrl(checkpointSyncUrl);
+      }
     }
     if (StringUtils.isNotBlank(initialState)) {
       builder.customInitialState(initialState);

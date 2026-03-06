@@ -22,6 +22,7 @@ public class StateBoostrapConfig {
   private final Optional<String> checkpointSyncUrl;
   private final boolean isUsingCustomInitialState;
   private final boolean allowSyncOutsideWeakSubjectivityPeriod;
+  private final boolean isCheckpointSyncUnfinalized;
 
   public StateBoostrapConfig(
       final Optional<String> genesisState,
@@ -29,11 +30,28 @@ public class StateBoostrapConfig {
       final Optional<String> checkpointSyncUrl,
       final boolean isUsingCustomInitialState,
       final boolean allowSyncOutsideWeakSubjectivityPeriod) {
+    this(
+        genesisState,
+        initialState,
+        checkpointSyncUrl,
+        isUsingCustomInitialState,
+        allowSyncOutsideWeakSubjectivityPeriod,
+        false);
+  }
+
+  public StateBoostrapConfig(
+      final Optional<String> genesisState,
+      final Optional<String> initialState,
+      final Optional<String> checkpointSyncUrl,
+      final boolean isUsingCustomInitialState,
+      final boolean allowSyncOutsideWeakSubjectivityPeriod,
+      final boolean isCheckpointSyncUnfinalized) {
     this.checkpointSyncUrl = checkpointSyncUrl;
     this.genesisState = genesisState;
     this.initialState = initialState;
     this.isUsingCustomInitialState = isUsingCustomInitialState;
     this.allowSyncOutsideWeakSubjectivityPeriod = allowSyncOutsideWeakSubjectivityPeriod;
+    this.isCheckpointSyncUnfinalized = isCheckpointSyncUnfinalized;
   }
 
   public Optional<String> getGenesisState() {
@@ -58,6 +76,10 @@ public class StateBoostrapConfig {
 
   public boolean isAllowSyncOutsideWeakSubjectivityPeriod() {
     return allowSyncOutsideWeakSubjectivityPeriod;
+  }
+
+  public boolean isCheckpointSyncUnfinalized() {
+    return isCheckpointSyncUnfinalized;
   }
 
   @Override

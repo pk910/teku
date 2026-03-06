@@ -16,7 +16,9 @@ package tech.pegasys.teku.storage.client;
 import static tech.pegasys.teku.infrastructure.time.TimeUtilities.secondsToMillis;
 
 import com.google.common.annotations.VisibleForTesting;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -74,10 +76,14 @@ import tech.pegasys.teku.spec.logic.common.util.ForkChoiceUtil.BlockTimeliness;
 import tech.pegasys.teku.spec.logic.versions.fulu.helpers.BlobParameters;
 import tech.pegasys.teku.storage.api.ChainHeadChannel;
 import tech.pegasys.teku.storage.api.FinalizedCheckpointChannel;
+import tech.pegasys.teku.storage.api.OnDiskStoreData;
 import tech.pegasys.teku.storage.api.ReorgContext;
 import tech.pegasys.teku.storage.api.StorageUpdateChannel;
+import tech.pegasys.teku.storage.api.StoredBlockMetadata;
 import tech.pegasys.teku.storage.api.VoteUpdateChannel;
 import tech.pegasys.teku.storage.protoarray.ForkChoiceStrategy;
+import tech.pegasys.teku.storage.protoarray.ProtoArray;
+import tech.pegasys.teku.storage.protoarray.ProtoNode;
 import tech.pegasys.teku.storage.store.EmptyStoreResults;
 import tech.pegasys.teku.storage.store.StoreBuilder;
 import tech.pegasys.teku.storage.store.StoreConfig;
@@ -201,6 +207,70 @@ public abstract class RecentChainData
     if (!result) {
       throw new IllegalStateException(
           "Failed to initialize from state: store has already been initialized");
+    }
+
+    // Set the head to the anchor point
+    updateHead(anchorPoint.getRoot(), anchorPoint.getEpochStartSlot());
+    storageUpdateChannel.onChainInitialized(anchorPoint);
+  }
+
+  /**
+   * Initialize from an unfinalized anchor point. This uses the state's actual finalized and
+   * justified checkpoints and creates dummy proto-array nodes (following Lodestar's approach).
+   */
+  public void initializeFromUnfinalizedAnchorPoint(
+      final AnchorPoint anchorPoint, final UInt64 currentTime) {
+    final OnDiskStoreData storeData =
+        StoreBuilder.forkChoiceStoreBuilderUnfinalized(spec, anchorPoint, currentTime);
+
+    // Build ForkChoiceStrategy with the actual finalized checkpoint from the state
+    final Checkpoint actualFinalized = anchorPoint.getState().getFinalizedCheckpoint();
+    final Checkpoint actualJustified = anchorPoint.getState().getCurrentJustifiedCheckpoint();
+    final UInt64 currentEpoch =
+        spec.computeEpochAtSlot(spec.getCurrentSlot(storeData.time(), storeData.genesisTime()));
+
+    final ProtoArray protoArray =
+        ProtoArray.builder()
+            .spec(spec)
+            .currentEpoch(currentEpoch)
+            .initialCheckpoint(Optional.of(anchorPoint.getCheckpoint()))
+            .justifiedCheckpoint(actualJustified)
+            .finalizedCheckpoint(actualFinalized)
+            .build();
+
+    // Add all block info to the proto-array in slot order
+    final List<StoredBlockMetadata> blocks = new ArrayList<>(storeData.blockInformation().values());
+    blocks.sort(Comparator.comparing(StoredBlockMetadata::getBlockSlot));
+    for (final StoredBlockMetadata block : blocks) {
+      protoArray.onBlock(
+          block.getBlockSlot(),
+          block.getBlockRoot(),
+          block.getParentRoot(),
+          block.getStateRoot(),
+          block.getCheckpointEpochs().orElseThrow(),
+          block.getExecutionBlockNumber().orElse(ProtoNode.NO_EXECUTION_BLOCK_NUMBER),
+          block.getExecutionBlockHash().orElse(ProtoNode.NO_EXECUTION_BLOCK_HASH),
+          true); // Mark as optimistic for unfinalized state
+    }
+    final ForkChoiceStrategy forkChoiceStrategy = ForkChoiceStrategy.initialize(spec, protoArray);
+
+    final UpdatableStore store =
+        StoreBuilder.create()
+            .onDiskStoreData(storeData)
+            .asyncRunner(asyncRunner)
+            .metricsSystem(metricsSystem)
+            .specProvider(spec)
+            .blockProvider(blockProvider)
+            .stateProvider(stateProvider)
+            .earliestBlobSidecarSlotProvider(earliestBlobSidecarSlotProvider)
+            .storeConfig(storeConfig)
+            .forkChoiceStrategy(forkChoiceStrategy)
+            .build();
+
+    final boolean result = setStore(store);
+    if (!result) {
+      throw new IllegalStateException(
+          "Failed to initialize from unfinalized state: store has already been initialized");
     }
 
     // Set the head to the anchor point

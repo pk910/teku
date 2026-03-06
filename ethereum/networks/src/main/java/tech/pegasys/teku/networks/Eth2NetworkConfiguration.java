@@ -116,6 +116,7 @@ public class Eth2NetworkConfiguration {
   public static final int DEFAULT_ASYNC_BEACON_CHAIN_MAX_QUEUE = DEFAULT_MAX_QUEUE_SIZE;
 
   public static final String FINALIZED_STATE_URL_PATH = "eth/v2/debug/beacon/states/finalized";
+  public static final String CHECKPOINT_STATE_URL_PATH = "eth/v2/debug/beacon/states/checkpoint";
   public static final String GENESIS_STATE_URL_PATH = "eth/v2/debug/beacon/states/genesis";
   // 26 thousand years should be enough
   public static final Integer MAX_EPOCHS_STORE_BLOBS = Integer.MAX_VALUE;
@@ -523,6 +524,7 @@ public class Eth2NetworkConfiguration {
     private boolean isUsingCustomInitialState = false;
     private boolean allowSyncOutsideWeakSubjectivityPeriod =
         DEFAULT_ALLOW_SYNC_OUTSIDE_WEAK_SUBJECTIVITY_PERIOD;
+    private boolean isCheckpointSyncUnfinalized = false;
     private int startupTargetPeerCount = DEFAULT_STARTUP_TARGET_PEER_COUNT;
     private int startupTimeoutSeconds = DEFAULT_STARTUP_TIMEOUT_SECONDS;
     private int asyncP2pMaxThreads = DEFAULT_ASYNC_P2P_MAX_THREADS;
@@ -633,7 +635,8 @@ public class Eth2NetworkConfiguration {
               initialState,
               checkpointSyncUrl,
               isUsingCustomInitialState,
-              allowSyncOutsideWeakSubjectivityPeriod),
+              allowSyncOutsideWeakSubjectivityPeriod,
+              isCheckpointSyncUnfinalized),
           startupTargetPeerCount,
           startupTimeoutSeconds,
           discoveryBootnodes,
@@ -731,6 +734,16 @@ public class Eth2NetworkConfiguration {
           Optional.of(UrlSanitizer.appendPath(checkpointSyncUrl, GENESIS_STATE_URL_PATH));
       this.initialState =
           Optional.of(UrlSanitizer.appendPath(checkpointSyncUrl, FINALIZED_STATE_URL_PATH));
+      return this;
+    }
+
+    public Builder checkpointSyncUrlUnfinalized(final String checkpointSyncUrl) {
+      this.checkpointSyncUrl = Optional.of(checkpointSyncUrl);
+      this.genesisState =
+          Optional.of(UrlSanitizer.appendPath(checkpointSyncUrl, GENESIS_STATE_URL_PATH));
+      this.initialState =
+          Optional.of(UrlSanitizer.appendPath(checkpointSyncUrl, CHECKPOINT_STATE_URL_PATH));
+      this.isCheckpointSyncUnfinalized = true;
       return this;
     }
 

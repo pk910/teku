@@ -109,6 +109,39 @@ public class AnchorPoint extends StateAndBlockSummary {
     }
   }
 
+  /**
+   * Create an AnchorPoint from an unfinalized state. Unlike {@link #fromInitialState}, this
+   * preserves the state's actual finalized checkpoint instead of creating a fake one from the
+   * anchor block's epoch. This follows the Lodestar approach for unfinalized checkpoint sync.
+   *
+   * <p>The anchor's checkpoint still uses the block root and its epoch, but the fork choice will be
+   * initialized with the state's actual finalized/justified checkpoints via the caller.
+   */
+  public static AnchorPoint fromUnfinalizedState(final Spec spec, final BeaconState state) {
+    final BeaconBlockHeader header = BeaconBlockHeader.fromState(state);
+
+    // Use the block's epoch as the checkpoint epoch (same as fromInitialState),
+    // but the caller is responsible for using the state's actual finalized/justified
+    // checkpoints when initializing fork choice
+    final UInt64 epoch = spec.computeNextEpochBoundary(state.getSlot());
+    final Checkpoint checkpoint = new Checkpoint(epoch, header.hashTreeRoot());
+
+    return new AnchorPoint(spec, checkpoint, state, header);
+  }
+
+  /** Create an AnchorPoint from an unfinalized block and state. */
+  public static AnchorPoint fromUnfinalizedBlockAndState(
+      final Spec spec, final SignedBeaconBlock block, final BeaconState state) {
+    checkArgument(
+        Objects.equals(block.getStateRoot(), state.hashTreeRoot()),
+        "State must belong to the given block");
+
+    final UInt64 epoch = spec.computeNextEpochBoundary(state.getSlot());
+    final Checkpoint checkpoint = new Checkpoint(epoch, block.getRoot());
+
+    return new AnchorPoint(spec, checkpoint, state, block);
+  }
+
   public static AnchorPoint fromInitialBlockAndState(
       final Spec spec, final SignedBlockAndState blockAndState) {
     return fromInitialBlockAndState(spec, blockAndState.getBlock(), blockAndState.getState());
