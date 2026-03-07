@@ -2445,13 +2445,13 @@ public class BeaconChainController extends Service implements BeaconChainControl
     }
     final UInt64 stateEpoch = spec.computeEpochAtSlot(anchor.getState().getSlot());
 
-    // Try to fetch the network's current finalized epoch from the checkpoint sync source
-    UInt64 networkFinalizedEpoch = fetchNetworkFinalizedEpoch();
+    // Fetch the network's current finalized epoch from the checkpoint sync source.
+    // This is required to reliably detect unfinalized states — failure is a critical error.
+    final UInt64 networkFinalizedEpoch = fetchNetworkFinalizedEpoch();
     if (networkFinalizedEpoch == null) {
-      // Fallback: use state's internal finalized checkpoint (less reliable)
-      LOG.warn("Failed to fetch network finalized epoch, falling back to state-internal check");
-      networkFinalizedEpoch = anchor.getState().getFinalizedCheckpoint().getEpoch();
-      return stateEpoch.isGreaterThan(networkFinalizedEpoch.plus(2));
+      throw new IllegalStateException(
+          "Failed to fetch network finalized epoch from checkpoint sync source. "
+              + "Cannot determine if state is finalized or unfinalized.");
     }
 
     return stateEpoch.isGreaterThan(networkFinalizedEpoch);
