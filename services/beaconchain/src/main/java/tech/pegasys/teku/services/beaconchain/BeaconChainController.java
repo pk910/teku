@@ -2393,8 +2393,21 @@ public class BeaconChainController extends Service implements BeaconChainControl
                   + anchor.getState().getFinalizedCheckpoint().getEpoch()
                   + "). Use --checkpoint-sync-unfinalized to allow syncing from unfinalized states.");
         }
+        LOG.warn(
+            "Detected UNFINALIZED checkpoint state — using actual finalized/justified checkpoints "
+                + "from the state for fork choice initialization. state_epoch="
+                + spec.computeEpochAtSlot(anchor.getState().getSlot())
+                + " state_finalized_epoch="
+                + anchor.getState().getFinalizedCheckpoint().getEpoch()
+                + " state_justified_epoch="
+                + anchor.getState().getCurrentJustifiedCheckpoint().getEpoch());
         client.initializeFromUnfinalizedAnchorPoint(anchor, timeProvider.getTimeInSeconds());
       } else {
+        if (isCheckpointSyncUnfinalized()) {
+          LOG.info(
+              "Checkpoint state is finalized — using standard initialization. state_epoch="
+                  + spec.computeEpochAtSlot(anchor.getState().getSlot()));
+        }
         client.initializeFromAnchorPoint(anchor, timeProvider.getTimeInSeconds());
       }
       if (anchor.isGenesis()) {
