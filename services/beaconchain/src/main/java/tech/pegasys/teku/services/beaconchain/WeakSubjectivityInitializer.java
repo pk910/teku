@@ -80,6 +80,26 @@ public class WeakSubjectivityInitializer {
         });
   }
 
+  /**
+   * Load an anchor point from an unfinalized state. Uses the state's actual finalized/justified
+   * checkpoints instead of creating fake ones.
+   */
+  public Optional<AnchorPoint> loadUnfinalizedAnchorPoint(
+      final Spec spec, final Optional<String> initialStateResource) {
+    return initialStateResource.map(
+        stateResource -> {
+          final String sanitizedResource = UrlSanitizer.sanitizePotentialUrl(stateResource);
+          try {
+            return getUnfinalizedAnchorPoint(spec, stateResource, sanitizedResource);
+          } catch (final IOException | SszDeserializeException ex) {
+            throw new InvalidConfigurationException(
+                String.format(
+                    "Failed to load unfinalized initial state from %s", sanitizedResource),
+                ex);
+          }
+        });
+  }
+
   @NotNull
   private AnchorPoint getAnchorPoint(
       final Spec spec, final String stateResource, final String sanitizedResource)
@@ -93,6 +113,27 @@ public class WeakSubjectivityInitializer {
           state.getLatestBlockHeader().getSlot());
     }
     final AnchorPoint anchor = AnchorPoint.fromInitialState(spec, state);
+    STATUS_LOG.loadedInitialStateResource(
+        state.hashTreeRoot(),
+        anchor.getRoot(),
+        state.getSlot(),
+        anchor.getEpoch(),
+        anchor.getEpochStartSlot());
+    return anchor;
+  }
+
+  @NotNull
+  private AnchorPoint getUnfinalizedAnchorPoint(
+      final Spec spec, final String stateResource, final String sanitizedResource)
+      throws IOException {
+    STATUS_LOG.loadingInitialStateResource(sanitizedResource);
+    final BeaconState state = ChainDataLoader.loadState(spec, stateResource);
+    LOG.warn(
+        "Loading UNFINALIZED initial state at slot {} with finalized epoch {} and justified epoch {}",
+        state.getSlot(),
+        state.getFinalizedCheckpoint().getEpoch(),
+        state.getCurrentJustifiedCheckpoint().getEpoch());
+    final AnchorPoint anchor = AnchorPoint.fromUnfinalizedState(spec, state);
     STATUS_LOG.loadedInitialStateResource(
         state.hashTreeRoot(),
         anchor.getRoot(),
@@ -213,8 +254,11 @@ public class WeakSubjectivityInitializer {
               "The provided initial state appears to be from a future slot (%s). Please check that the initial state corresponds to a finalized checkpoint on the target chain.",
               initialAnchor.getBlockSlot()));
     } else if (anchorEpoch.plus(2).isGreaterThan(currentEpoch)) {
-      throw new IllegalStateException(
-          "The provided initial state is too recent. Please check that the initial state corresponds to a finalized checkpoint.");
+      LOG.warn(
+          "The provided initial state is very recent (epoch {}). "
+              + "This may indicate an unfinalized checkpoint sync. "
+              + "Proceeding anyway, but this is potentially unsafe.",
+          anchorEpoch);
     }
 
     if (slotsBetweenBlockAndEpochStart.isGreaterThan(UInt64.ZERO)) {

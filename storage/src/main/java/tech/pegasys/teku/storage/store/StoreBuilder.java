@@ -16,7 +16,6 @@ package tech.pegasys.teku.storage.store;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
-import com.google.common.annotations.VisibleForTesting;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -30,6 +29,7 @@ import tech.pegasys.teku.dataproviders.lookup.StateAndBlockSummaryProvider;
 import tech.pegasys.teku.infrastructure.async.AsyncRunner;
 import tech.pegasys.teku.infrastructure.unsigned.UInt64;
 import tech.pegasys.teku.spec.Spec;
+import tech.pegasys.teku.spec.datastructures.blocks.BlockCheckpoints;
 import tech.pegasys.teku.spec.datastructures.execution.SlotAndExecutionPayloadSummary;
 import tech.pegasys.teku.spec.datastructures.forkchoice.VoteTracker;
 import tech.pegasys.teku.spec.datastructures.state.AnchorPoint;
@@ -99,6 +99,110 @@ public class StoreBuilder {
         Optional.empty(),
         anchor.getCheckpoint(),
         anchor.getCheckpoint(),
+        blockInfo,
+        new HashMap<>(),
+        Optional.empty(),
+        Optional.empty());
+  }
+
+  /**
+   * Creates an OnDiskStoreData for initializing from an unfinalized state. Unlike {@link
+   * #forkChoiceStoreBuilder}, this uses the state's actual finalized and justified checkpoints
+   * instead of creating fake ones from the anchor block's epoch. It also creates dummy proto-array
+   * nodes for finalized, justified, parent, and head blocks (following Lodestar's approach).
+   */
+  public static OnDiskStoreData forkChoiceStoreBuilderUnfinalized(
+      final Spec spec, final AnchorPoint anchor, final UInt64 currentTime) {
+    final UInt64 genesisTime = anchor.getState().getGenesisTime();
+    final UInt64 slot = anchor.getState().getSlot();
+    final UInt64 time = spec.computeTimeAtSlot(slot, genesisTime).max(currentTime);
+
+    // Use the state's ACTUAL finalized and justified checkpoints
+    final Checkpoint finalizedCheckpoint = anchor.getState().getFinalizedCheckpoint();
+    final Checkpoint justifiedCheckpoint = anchor.getState().getCurrentJustifiedCheckpoint();
+
+    final BlockCheckpoints anchorCheckpoints = spec.calculateBlockCheckpoints(anchor.getState());
+
+    Map<Bytes32, StoredBlockMetadata> blockInfo = new HashMap<>();
+
+    // Create dummy finalized block node
+    final UInt64 finalizedSlot = spec.computeStartSlotAtEpoch(finalizedCheckpoint.getEpoch());
+    final BlockCheckpoints finalizedBlockCheckpoints =
+        new BlockCheckpoints(
+            finalizedCheckpoint, finalizedCheckpoint,
+            finalizedCheckpoint, finalizedCheckpoint);
+    blockInfo.put(
+        finalizedCheckpoint.getRoot(),
+        new StoredBlockMetadata(
+            finalizedSlot,
+            finalizedCheckpoint.getRoot(),
+            Bytes32.ZERO,
+            Bytes32.ZERO,
+            Optional.empty(),
+            Optional.empty(),
+            Optional.of(finalizedBlockCheckpoints)));
+
+    // Create dummy justified block node (parent = finalized)
+    if (!justifiedCheckpoint.getRoot().equals(finalizedCheckpoint.getRoot())) {
+      final UInt64 justifiedSlot = spec.computeStartSlotAtEpoch(justifiedCheckpoint.getEpoch());
+      final BlockCheckpoints justifiedBlockCheckpoints =
+          new BlockCheckpoints(
+              justifiedCheckpoint, finalizedCheckpoint,
+              justifiedCheckpoint, finalizedCheckpoint);
+      blockInfo.put(
+          justifiedCheckpoint.getRoot(),
+          new StoredBlockMetadata(
+              justifiedSlot,
+              justifiedCheckpoint.getRoot(),
+              finalizedCheckpoint.getRoot(),
+              Bytes32.ZERO,
+              Optional.empty(),
+              Optional.empty(),
+              Optional.of(justifiedBlockCheckpoints)));
+    }
+
+    // Create dummy parent block node if parent != justified and parent != finalized
+    final Bytes32 parentRoot = anchor.getParentRoot();
+    if (!parentRoot.equals(justifiedCheckpoint.getRoot())
+        && !parentRoot.equals(finalizedCheckpoint.getRoot())
+        && !parentRoot.isZero()) {
+      final UInt64 parentSlot = slot.minusMinZero(1);
+      final BlockCheckpoints parentBlockCheckpoints =
+          new BlockCheckpoints(
+              justifiedCheckpoint, finalizedCheckpoint,
+              justifiedCheckpoint, finalizedCheckpoint);
+      blockInfo.put(
+          parentRoot,
+          new StoredBlockMetadata(
+              parentSlot,
+              parentRoot,
+              justifiedCheckpoint.getRoot(),
+              Bytes32.ZERO,
+              Optional.empty(),
+              Optional.empty(),
+              Optional.of(parentBlockCheckpoints)));
+    }
+
+    // Create the actual anchor (head) block node
+    blockInfo.put(
+        anchor.getRoot(),
+        new StoredBlockMetadata(
+            slot,
+            anchor.getRoot(),
+            anchor.getParentRoot(),
+            anchor.getState().hashTreeRoot(),
+            anchor.getExecutionBlockNumber(),
+            anchor.getExecutionBlockHash(),
+            Optional.of(anchorCheckpoints)));
+
+    return new OnDiskStoreData(
+        time,
+        Optional.of(anchor.getCheckpoint()),
+        genesisTime,
+        anchor,
+        Optional.empty(),
+        justifiedCheckpoint,
+        justifiedCheckpoint,
         blockInfo,
         new HashMap<>(),
         Optional.empty(),
@@ -303,8 +407,7 @@ public class StoreBuilder {
     return this;
   }
 
-  @VisibleForTesting
-  StoreBuilder forkChoiceStrategy(final ForkChoiceStrategy forkChoiceStrategy) {
+  public StoreBuilder forkChoiceStrategy(final ForkChoiceStrategy forkChoiceStrategy) {
     this.forkChoiceStrategy = forkChoiceStrategy;
     return this;
   }

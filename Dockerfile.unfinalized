@@ -1,0 +1,8 @@
+FROM eclipse-temurin:21-jre
+RUN apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends \
+  ca-certificates libjemalloc-dev \
+  && apt-get clean \
+  && rm -rf /var/lib/apt/lists/*
+COPY build/install/teku /opt/teku
+ENV PATH="/opt/teku/bin:${PATH}"
+ENTRYPOINT ["teku"]

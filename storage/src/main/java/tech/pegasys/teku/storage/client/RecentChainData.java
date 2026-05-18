@@ -76,8 +76,10 @@ import tech.pegasys.teku.spec.logic.common.util.ForkChoiceUtil.BlockTimeliness;
 import tech.pegasys.teku.spec.logic.versions.fulu.helpers.BlobParameters;
 import tech.pegasys.teku.storage.api.ChainHeadChannel;
 import tech.pegasys.teku.storage.api.FinalizedCheckpointChannel;
+import tech.pegasys.teku.storage.api.OnDiskStoreData;
 import tech.pegasys.teku.storage.api.ReorgContext;
 import tech.pegasys.teku.storage.api.StorageUpdateChannel;
+import tech.pegasys.teku.storage.api.StoredBlockMetadata;
 import tech.pegasys.teku.storage.api.VoteUpdateChannel;
 import tech.pegasys.teku.storage.protoarray.ForkChoiceStrategy;
 import tech.pegasys.teku.storage.store.EmptyStoreResults;
@@ -207,6 +209,42 @@ public abstract class RecentChainData
     if (!result) {
       throw new IllegalStateException(
           "Failed to initialize from state: store has already been initialized");
+    }
+
+    // Set the head to the anchor point
+    updateHead(anchorPoint.getRoot(), anchorPoint.getEpochStartSlot());
+    storageUpdateChannel.onChainInitialized(anchorPoint);
+  }
+
+  /**
+   * Initialize from an unfinalized anchor point. This uses the state's actual finalized and
+   * justified checkpoints and creates dummy proto-array nodes (following Lodestar's approach).
+   *
+   * <p>The proto-array is rebuilt internally by {@link UpdatableStore#create} via
+   * {@code ForkChoiceModelFactory.rebuildBlockNodesFromMetadata()} from the dummy {@link
+   * StoredBlockMetadata} entries we put in {@link
+   * StoreBuilder#forkChoiceStoreBuilderUnfinalized}.
+   */
+  public void initializeFromUnfinalizedAnchorPoint(
+      final AnchorPoint anchorPoint, final UInt64 currentTime) {
+    final UpdatableStore store =
+        StoreBuilder.create()
+            .onDiskStoreData(
+                StoreBuilder.forkChoiceStoreBuilderUnfinalized(spec, anchorPoint, currentTime))
+            .asyncRunner(asyncRunner)
+            .metricsSystem(metricsSystem)
+            .specProvider(spec)
+            .blockProvider(blockProvider)
+            .executionPayloadProvider(executionPayloadProvider)
+            .stateProvider(stateProvider)
+            .earliestBlobSidecarSlotProvider(earliestBlobSidecarSlotProvider)
+            .storeConfig(storeConfig)
+            .build();
+
+    final boolean result = setStore(store);
+    if (!result) {
+      throw new IllegalStateException(
+          "Failed to initialize from unfinalized state: store has already been initialized");
     }
 
     // Set the head to the anchor point

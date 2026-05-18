@@ -28,10 +28,15 @@ import static tech.pegasys.teku.statetransition.util.RPCFetchDelayProvider.DEFAU
 import static tech.pegasys.teku.statetransition.util.RPCFetchDelayProvider.DEFAULT_MIN_WAIT_MILLIS;
 import static tech.pegasys.teku.statetransition.util.RPCFetchDelayProvider.DEFAULT_TARGET_WAIT_MILLIS;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.base.Throwables;
 import java.io.IOException;
 import java.net.BindException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Comparator;
@@ -667,6 +672,13 @@ public class BeaconChainController extends Service implements BeaconChainControl
 
   private boolean isUsingCustomInitialState() {
     return beaconConfig.eth2NetworkConfig().getNetworkBoostrapConfig().isUsingCustomInitialState();
+  }
+
+  private boolean isCheckpointSyncUnfinalized() {
+    return beaconConfig
+        .eth2NetworkConfig()
+        .getNetworkBoostrapConfig()
+        .isCheckpointSyncUnfinalized();
   }
 
   private boolean isAllowSyncOutsideWeakSubjectivityPeriod() {
@@ -2389,16 +2401,43 @@ public class BeaconChainController extends Service implements BeaconChainControl
           Optional.of(WeakSubjectivityCalculator.create(beaconConfig.weakSubjectivity()));
     }
 
-    // Validate
-    initialAnchor.ifPresent(
-        anchor -> {
-          final UInt64 currentSlot = getCurrentSlot(anchor.getState().getGenesisTime());
-          wsInitializer.validateInitialAnchor(anchor, currentSlot, spec, maybeWsCalculator);
-        });
+    // Validate (skip for unfinalized checkpoint sync - the state is expected to be very recent)
+    if (!isCheckpointSyncUnfinalized()) {
+      initialAnchor.ifPresent(
+          anchor -> {
+            final UInt64 currentSlot = getCurrentSlot(anchor.getState().getGenesisTime());
+            wsInitializer.validateInitialAnchor(anchor, currentSlot, spec, maybeWsCalculator);
+          });
+    }
 
     if (initialAnchor.isPresent()) {
       final AnchorPoint anchor = initialAnchor.get();
-      client.initializeFromAnchorPoint(anchor, timeProvider.getTimeInSeconds());
+      if (isUnfinalizedState(anchor)) {
+        if (!isCheckpointSyncUnfinalized()) {
+          throw new InvalidConfigurationException(
+              "The checkpoint state appears to be unfinalized (state epoch "
+                  + spec.computeEpochAtSlot(anchor.getState().getSlot())
+                  + " but finalized epoch is "
+                  + anchor.getState().getFinalizedCheckpoint().getEpoch()
+                  + "). Use --checkpoint-sync-unfinalized to allow syncing from unfinalized states.");
+        }
+        LOG.warn(
+            "Detected UNFINALIZED checkpoint state — using actual finalized/justified checkpoints "
+                + "from the state for fork choice initialization. state_epoch="
+                + spec.computeEpochAtSlot(anchor.getState().getSlot())
+                + " state_finalized_epoch="
+                + anchor.getState().getFinalizedCheckpoint().getEpoch()
+                + " state_justified_epoch="
+                + anchor.getState().getCurrentJustifiedCheckpoint().getEpoch());
+        client.initializeFromUnfinalizedAnchorPoint(anchor, timeProvider.getTimeInSeconds());
+      } else {
+        if (isCheckpointSyncUnfinalized()) {
+          LOG.info(
+              "Checkpoint state is finalized — using standard initialization. state_epoch="
+                  + spec.computeEpochAtSlot(anchor.getState().getSlot()));
+        }
+        client.initializeFromAnchorPoint(anchor, timeProvider.getTimeInSeconds());
+      }
       if (anchor.isGenesis()) {
         EVENT_LOG.genesisEvent(
             anchor.getStateRoot(),
@@ -2433,6 +2472,77 @@ public class BeaconChainController extends Service implements BeaconChainControl
     }
 
     return initialAnchor;
+  }
+
+  /**
+   * Checks if a state is unfinalized by comparing the checkpoint state's epoch against the
+   * network's current finalized epoch (fetched via a separate API call). We cannot rely on the
+   * state's internal finalized_checkpoint because after a long non-finalization period, the newly
+   * finalized state still contains the old (stale) finalized checkpoint internally.
+   */
+  private boolean isUnfinalizedState(final AnchorPoint anchor) {
+    if (anchor.isGenesis()) {
+      return false;
+    }
+    final UInt64 stateEpoch = spec.computeEpochAtSlot(anchor.getState().getSlot());
+
+    // Fetch the network's current finalized epoch from the checkpoint sync source.
+    // This is required to reliably detect unfinalized states — failure is a critical error.
+    final UInt64 networkFinalizedEpoch = fetchNetworkFinalizedEpoch();
+    if (networkFinalizedEpoch == null) {
+      throw new IllegalStateException(
+          "Failed to fetch network finalized epoch from checkpoint sync source. "
+              + "Cannot determine if state is finalized or unfinalized.");
+    }
+
+    return stateEpoch.isGreaterThan(networkFinalizedEpoch);
+  }
+
+  /**
+   * Fetches the network's current finalized epoch from the checkpoint sync URL via the standard
+   * beacon API endpoint {@code /eth/v1/beacon/states/head/finality_checkpoints}.
+   *
+   * @return the network's finalized epoch, or {@code null} if the fetch fails for any reason.
+   */
+  private UInt64 fetchNetworkFinalizedEpoch() {
+    final Optional<String> checkpointSyncUrl =
+        beaconConfig.eth2NetworkConfig().getNetworkBoostrapConfig().getCheckpointSyncUrl();
+    if (checkpointSyncUrl.isEmpty()) {
+      return null;
+    }
+    try {
+      // Extract base URL by stripping any trailing beacon API path
+      String baseUrl = checkpointSyncUrl.get();
+      final int ethIdx = baseUrl.indexOf("/eth/");
+      if (ethIdx > 0) {
+        baseUrl = baseUrl.substring(0, ethIdx);
+      }
+      final String url = baseUrl + "/eth/v1/beacon/states/head/finality_checkpoints";
+
+      final HttpClient httpClient =
+          HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+      final HttpRequest request =
+          HttpRequest.newBuilder()
+              .uri(URI.create(url))
+              .timeout(Duration.ofSeconds(30))
+              .GET()
+              .build();
+      final HttpResponse<String> response =
+          httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+      if (response.statusCode() != 200) {
+        LOG.debug(
+            "Failed to fetch finality checkpoints: HTTP {} from {}", response.statusCode(), url);
+        return null;
+      }
+      // Parse JSON response: {"data":{"finalized":{"epoch":"42",...},...}}
+      final ObjectMapper mapper = new ObjectMapper();
+      final JsonNode root = mapper.readTree(response.body());
+      final String epochStr = root.at("/data/finalized/epoch").asText();
+      return UInt64.valueOf(epochStr);
+    } catch (final Exception e) {
+      LOG.debug("Error fetching network finalized epoch", e);
+      return null;
+    }
   }
 
   protected Optional<AnchorPoint> attemptToLoadAnchorPoint(final Optional<String> initialState) {
